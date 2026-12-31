@@ -1,43 +1,44 @@
 # Portfolio rebalance
 
-A simple `Portfolio` class with a collection of stocks and a target allocation. `rebalance()` returns which stocks to sell and which to buy to reach that allocation.
+Given the stocks a portfolio holds and its target allocation, `rebalance()` returns which stocks to sell and which to buy.
 
-## Run
+```ts
+const portfolio = new Portfolio(
+  [{ stock: META, shares: 8 }, { stock: AAPL, shares: 4 }], // META at $100, AAPL at $50
+  [{ stock: META, weight: 0.4 }, { stock: AAPL, weight: 0.6 }],
+);
 
-Requires Node.js 22.6 or later. No dependencies.
-
-```bash
-node --experimental-strip-types portfolio.ts
+portfolio.rebalance();
+// SELL 4 META ($400), BUY 8 AAPL ($400)
 ```
-
-Example: $700 in META and $300 in AAPL, with a 40/60 target.
-
-| action | symbol | shares | amount |
-|--------|--------|--------|--------|
-| SELL   | META   | 3      | 300    |
-| BUY    | AAPL   | 6      | 300    |
 
 ## How it works
 
-1. Add up the current value of every holding to get the portfolio total.
-2. For each stock, compute `target value - current value`.
-3. A positive difference is a buy, a negative one is a sell. Dividing by the current price gives the number of shares.
+1. Merge held and allocated stocks by symbol, reading each price once.
+2. Add up the total value of the portfolio.
+3. For each stock: `difference = total * weight / price - shares`. Positive means buy, negative means sell.
 
-Holdings and targets are each read once, and a `Map` keyed by symbol joins them without nested loops.
+It runs in linear time, plus sorting the orders so that sells come first.
 
-## Decisions
+## Decisions and assumptions
 
-- A holding that is not in the target allocation is sold completely.
-- Weights must add up to 100%, otherwise the constructor throws.
-- Fractional shares are allowed.
-- Differences under one cent are ignored.
-- Sells are listed before buys, so there is cash available to buy.
+- **Fractional shares are allowed.** With whole shares the exact target is usually unreachable, and the leftover cash would need its own rule.
+- **A held stock missing from the allocation is fully sold**, since its target is 0%.
+- **The allocation must add up to 100%.** Failing early is safer than guessing what to do with the difference.
+- **Orders under $0.01 are ignored** because they are floating point noise.
+- **Fees, taxes and uninvested cash are out of scope.**
+- **`number` is used for money to keep the exercise simple.** In production I would use a decimal type.
 
-## Limitations
+## Run
 
-- Uses `number` for money. Production code should use a decimal library or integer cents.
-- Fees, taxes and uninvested cash are not considered.
+```sh
+npm install
+npm test
+npm run typecheck
+```
 
-## Use of AI
+## Use of LLMs
 
-The code and this README were written with the help of an LLM (Claude).
+This solution was built with help from Claude. Conversation: https://claude.ai/share/fbffba8b-01e1-423b-a2b0-e96288526163
+
+The first commit has an earlier version, also written with Claude in another chat. That chat covers other personal topics, so [AI_CONVERSATION.md](AI_CONVERSATION.md) has only the part about this exercise.

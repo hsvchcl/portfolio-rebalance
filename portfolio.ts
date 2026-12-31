@@ -1,73 +1,109 @@
-class Stock {
+export interface Stock {
   readonly symbol: string;
-  private price: number;
-
-  constructor(symbol: string, price: number) {
-    this.symbol = symbol;
-    this.price = price;
-  }
-
-  currentPrice(): number {
-    return this.price;
-  }
+  /** Last available price. */
+  currentPrice(): number;
 }
 
-type Holding = { stock: Stock; shares: number };
-type Target = { stock: Stock; weight: number }; // 0.4 = 40%
-type Order = { action: "BUY" | "SELL"; symbol: string; shares: number; amount: number };
+export interface Holding {
+  stock: Stock;
+  shares: number;
+}
 
-class Portfolio {
-  private holdings: Holding[];
-  private targets: Target[];
+export interface Allocation {
+  stock: Stock;
+  /** Target fraction of the portfolio's value: 0.4 means 40%. */
+  weight: number;
+}
 
-  constructor(holdings: Holding[], targets: Target[]) {
-    const totalWeight = targets.reduce((sum, t) => sum + t.weight, 0);
-    // Floats: 0.1 + 0.2 !== 0.3, so compare with a tolerance
-    if (Math.abs(totalWeight - 1) > 1e-9) throw new Error("Allocation must add up to 100%");
+export interface Order {
+  symbol: string;
+  action: "BUY" | "SELL";
+  shares: number;
+  /** Money moved by the order (shares * price). */
+  amount: number;
+}
+
+/** Differences under one cent are floating point noise, not real trades. */
+const MIN_TRADE_AMOUNT = 0.01;
+const WEIGHT_EPSILON = 1e-9;
+
+export class Portfolio {
+  private readonly holdings: Holding[];
+  private readonly allocation: Allocation[];
+
+  constructor(holdings: Holding[], allocation: Allocation[]) {
+    assertUniqueSymbols(holdings);
+    assertUniqueSymbols(allocation);
+
+    if (holdings.some(({ shares }) => !Number.isFinite(shares) || shares < 0)) {
+      throw new Error("Shares must be zero or positive");
+    }
+    if (allocation.some(({ weight }) => !Number.isFinite(weight) || weight < 0)) {
+      throw new Error("Weights must be zero or positive");
+    }
+    // Compared with a tolerance because 0.1 + 0.2 !== 0.3 in floating point.
+    const totalWeight = allocation.reduce((sum, { weight }) => sum + weight, 0);
+    if (Math.abs(totalWeight - 1) > WEIGHT_EPSILON) {
+      throw new Error(`Allocation must add up to 1, got ${totalWeight}`);
+    }
+
     this.holdings = holdings;
-    this.targets = targets;
+    this.allocation = allocation;
   }
 
+  /**
+   * Returns the orders that take the portfolio to its target allocation.
+   * It only computes them: executing orders is a separate responsibility.
+   */
   rebalance(): Order[] {
-    // Difference in money per stock: target value - current value
-    const diffs = new Map<string, { stock: Stock; diff: number }>();
-    const add = (stock: Stock, value: number) => {
-      const entry = diffs.get(stock.symbol) ?? { stock, diff: 0 };
-      entry.diff += value;
-      diffs.set(stock.symbol, entry);
-    };
-
-    let total = 0;
+    // Merge both collections by symbol. A stock may be only held (target 0%,
+    // so it is fully sold) or only allocated (0 shares, so it is bought).
+    const positions = new Map<string, { price: number; shares: number; weight: number }>();
     for (const { stock, shares } of this.holdings) {
-      const value = shares * stock.currentPrice();
-      total += value;
-      add(stock, -value); // not in targets => stays negative => sold completely
+      positions.set(stock.symbol, { price: priceOf(stock), shares, weight: 0 });
     }
-    for (const { stock, weight } of this.targets) add(stock, total * weight);
+    for (const { stock, weight } of this.allocation) {
+      const held = positions.get(stock.symbol);
+      if (held) held.weight = weight;
+      else positions.set(stock.symbol, { price: priceOf(stock), shares: 0, weight });
+    }
+
+    // Each price was read once above, so the total and every order share the
+    // same snapshot even if the market moves while we calculate.
+    let total = 0;
+    for (const { price, shares } of positions.values()) total += price * shares;
 
     const orders: Order[] = [];
-    for (const { stock, diff } of diffs.values()) {
-      if (Math.abs(diff) < 0.01) continue; // ignore differences under one cent
-      const price = stock.currentPrice();
-      if (price <= 0) throw new Error(`Invalid price for ${stock.symbol}`);
+    for (const [symbol, { price, shares, weight }] of positions) {
+      // Positive: shares missing to reach the target. Negative: shares in excess.
+      const difference = (total * weight) / price - shares;
+      const amount = Math.abs(difference) * price;
+      if (amount < MIN_TRADE_AMOUNT) continue;
+
       orders.push({
-        action: diff > 0 ? "BUY" : "SELL",
-        symbol: stock.symbol,
-        shares: Math.abs(diff) / price, // fractional shares allowed
-        amount: Math.abs(diff),
+        symbol,
+        action: difference > 0 ? "BUY" : "SELL",
+        shares: Math.abs(difference),
+        amount,
       });
     }
-    // Sell first, so there is cash available to buy
+
+    // Sells go first because they provide the cash for the buys.
     return orders.sort((a, b) => b.action.localeCompare(a.action));
   }
 }
 
-const meta = new Stock("META", 100);
-const aapl = new Stock("AAPL", 50);
+/** A zero or invalid price would silently produce infinite or NaN orders. */
+function priceOf(stock: Stock): number {
+  const price = stock.currentPrice();
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new Error(`Invalid price for ${stock.symbol}: ${price}`);
+  }
+  return price;
+}
 
-const portfolio = new Portfolio(
-  [{ stock: meta, shares: 7 }, { stock: aapl, shares: 6 }], // $700 + $300
-  [{ stock: meta, weight: 0.4 }, { stock: aapl, weight: 0.6 }],
-);
-
-console.table(portfolio.rebalance());
+function assertUniqueSymbols(items: { stock: Stock }[]): void {
+  if (new Set(items.map(({ stock }) => stock.symbol)).size !== items.length) {
+    throw new Error("Each stock can only appear once");
+  }
+}
